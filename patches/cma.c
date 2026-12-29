@@ -1,53 +1,67 @@
 #include <linux/miscdevice.h>
 #include <linux/module.h>
-#include <linux/uaccess.h>
-#include <linux/dma-mapping.h>
 #include <linux/dma-map-ops.h>
 
 #define CMA_ALLOC _IOWR('Z', 0, u32)
 
-static struct device *dma_device = NULL;
-static size_t dma_size = 0;
-static void *cpu_addr = NULL;
-static dma_addr_t dma_addr;
+static unsigned long cma_page_count = 0;
+static struct page *cma_page_base = NULL;
+static struct page **cma_page_ptrs = NULL;
 
 static void cma_free(void)
 {
-  if(!cpu_addr) return;
-  dma_free_coherent(dma_device, dma_size, cpu_addr, dma_addr);
-  cpu_addr = NULL;
+  if(cma_page_ptrs)
+  {
+    kfree(cma_page_ptrs);
+    cma_page_ptrs = NULL;
+  }
+
+  if(cma_page_base)
+  {
+    dma_release_from_contiguous(NULL, cma_page_base, cma_page_count);
+    cma_page_base = NULL;
+  }
 }
 
 static long cma_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-  long rc;
+  int i;
   u32 buffer;
 
   if(cmd != CMA_ALLOC) return -ENOTTY;
 
-  rc = copy_from_user(&buffer, (void __user *)arg, sizeof(buffer));
-  if(rc) return rc;
+  if(copy_from_user(&buffer, (void __user *)arg, sizeof(buffer))) return -EFAULT;
 
   cma_free();
 
-  dma_size = buffer;
-  cpu_addr = dma_alloc_coherent(dma_device, dma_size, &dma_addr, GFP_KERNEL);
+  cma_page_count = PAGE_ALIGN(buffer) >> PAGE_SHIFT;
 
-  if(IS_ERR_OR_NULL(cpu_addr))
+  cma_page_ptrs = kmalloc_array(cma_page_count, sizeof(struct page *), GFP_KERNEL);
+
+  if(!cma_page_ptrs) return -ENOMEM;
+
+  cma_page_base = dma_alloc_from_contiguous(NULL, cma_page_count, 0, false);
+
+  if(!cma_page_base)
   {
-    rc = PTR_ERR(cpu_addr);
-    if(rc == 0) rc = -ENOMEM;
-    cpu_addr = NULL;
-    return rc;
+    cma_free();
+    return -ENOMEM;
   }
 
-  buffer = dma_addr;
-  return copy_to_user((void __user *)arg, &buffer, sizeof(buffer));
+  for(i = 0; i < cma_page_count; ++i) cma_page_ptrs[i] = &cma_page_base[i];
+
+  buffer = page_to_phys(cma_page_base);
+
+  if(copy_to_user((void __user *)arg, &buffer, sizeof(buffer))) return -EFAULT;
+
+  return 0;
 }
 
 static int cma_mmap(struct file *file, struct vm_area_struct *vma)
 {
-  return dma_mmap_coherent(dma_device, vma, cpu_addr, dma_addr, dma_size);
+  if(!cma_page_ptrs) return -ENXIO;
+  vm_flags_set(vma, VM_MIXEDMAP);
+  return vm_map_pages(vma, cma_page_ptrs, cma_page_count);
 }
 
 static int cma_release(struct inode *inode, struct file *file)
@@ -72,17 +86,7 @@ struct miscdevice cma_device =
 
 static int __init cma_init(void)
 {
-  int rc;
-
-  rc = misc_register(&cma_device);
-  if(rc) return rc;
-
-  dma_device = cma_device.this_device;
-
-  dma_device->dma_coherent = true;
-  dma_device->coherent_dma_mask = DMA_BIT_MASK(32);
-
-  return 0;
+  return misc_register(&cma_device);
 }
 
 static void __exit cma_exit(void)
