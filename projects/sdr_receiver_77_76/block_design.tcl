@@ -45,7 +45,7 @@ cell xilinx.com:ip:processing_system7 ps_0 {
 }
 
 # Create port_slicer
-cell pavel-demin:user:port_slicer slice_0 {
+cell port_slicer slice_0 {
   DIN_WIDTH 64 DIN_FROM 1 DIN_TO 1
 } {
   din ps_0/GPIO_O
@@ -78,7 +78,7 @@ cell xilinx.com:ip:util_ds_buf buf_0 {
 }
 
 # Create axis_adc_ddr
-cell pavel-demin:user:axis_adc_ddr adc_0 {
+cell axis_adc_ddr adc_0 {
   ADC_DATA_WIDTH 7
 } {
   aclk pll_0/clk_out1
